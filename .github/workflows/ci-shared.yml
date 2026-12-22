@@ -66,6 +66,20 @@ on:
         description: "Set to true only for a repo that tracks a scratch / probe / output tree on purpose (the scratch guard is then off)"
         type: boolean
         default: false
+      scope:
+        type: boolean
+        default: true
+        description: >
+          Affected-only CI (G-218 W17). On a pull request (never on a merge group, which always runs the full suite), the repo's own
+          map `.github/ci-paths.yml` says which of the three check groups a change can leave out: `typecheck`, `lint`, `test`
+          (the group names this workflow asks for; the schema is the header of actions/ci-scope/scope.py). A skipped group is a
+          skipped STEP: the `ci` job still runs and still reports, so the required check is always there. When every group is
+          skipped, so are the install steps. With no map in the repo, an invalid one, an unreadable file list or any doubt, every
+          group runs, exactly as before this input existed. Set false to switch the scope off for a repo.
+      scope_map:
+        type: string
+        default: ".github/ci-paths.yml"
+        description: "Path of the repo's map, relative to the repository root."
 
 jobs:
   # The one cheap signal a draft gets when skip_heavy_on_draft is on: says why `ci` was skipped. Seconds, no checkout.
@@ -156,12 +170,38 @@ jobs:
           fi
           echo "scratch guard: no scratch, probe or output files added"
 
+      # AFFECTED-ONLY CI (G-218 W17, 2026-12-21; owner: "so it doesnt run everything, all smart"). The repo's map
+      # (.github/ci-paths.yml) names which of `typecheck`, `lint` and `test` a pull request's changed paths can leave out. A merge
+      # group is never scoped (the queue runs the full suite); with no map, an invalid map or any doubt nothing is skipped. The
+      # job and its check stay: a skipped group is a skipped STEP, so `ci` always reports (the required check).
+      - name: Scope (which checks does this change need?)
+        id: scope
+        if: ${{ inputs.scope && github.event_name != 'merge_group' }}
+        uses: DigitalSoftDistribution/.github/actions/ci-scope@main
+        with:
+          map: ${{ inputs.scope_map }}
+
+      - name: Plan the checks
+        id: need
+        shell: bash
+        env:
+          SKIP: ${{ steps.scope.outputs.skip }}
+        run: |
+          # skip is empty when the scope step was off, skipped or failed: then every check runs
+          need() { case "$SKIP" in *" $1 "*) echo false ;; *) echo true ;; esac; }
+          t=$(need typecheck); l=$(need lint); u=$(need test)
+          i=true
+          if [ "$t" = false ] && [ "$l" = false ] && [ "$u" = false ]; then i=false; fi
+          printf 'typecheck=%s\nlint=%s\ntest=%s\ninstall=%s\n' "$t" "$l" "$u" "$i" >> "$GITHUB_OUTPUT"
+          echo "checks: typecheck=$t lint=$l test=$u install=$i (skip='${SKIP}')"
+
       - uses: pnpm/action-setup@v4
-        if: inputs.package-manager == 'pnpm'
+        if: ${{ inputs.package-manager == 'pnpm' && steps.need.outputs.install == 'true' }}
         with:
           version: ${{ inputs.pnpm-version }}
 
       - uses: actions/setup-node@v4
+        if: ${{ steps.need.outputs.install == 'true' }}
         with:
           node-version: ${{ inputs.node-version }}
           # No actions/cache on the self-hosted pool (G-218 BUILD-CACHE-8C, 2026-11-03). Every coolify-ci runner index keeps a
@@ -173,6 +213,7 @@ jobs:
           cache: ${{ (!startsWith(inputs.runner, 'coolify-ci') && inputs.package-manager) || '' }}
 
       - name: Install deps
+        if: ${{ steps.need.outputs.install == 'true' }}
         shell: bash
         run: |
           PM="${{ inputs.package-manager }}"
@@ -185,6 +226,7 @@ jobs:
           fi
 
       - name: Type check
+        if: ${{ steps.need.outputs.typecheck == 'true' }}
         shell: bash
         run: |
           PM="${{ inputs.package-manager }}"
@@ -196,6 +238,7 @@ jobs:
           fi
 
       - name: Lint
+        if: ${{ steps.need.outputs.lint == 'true' }}
         shell: bash
         run: |
           PM="${{ inputs.package-manager }}"
@@ -206,7 +249,7 @@ jobs:
           fi
 
       - name: Test
-        if: ${{ !inputs.skip-tests }}
+        if: ${{ !inputs.skip-tests && steps.need.outputs.test == 'true' }}
         shell: bash
         run: |
           PM="${{ inputs.package-manager }}"

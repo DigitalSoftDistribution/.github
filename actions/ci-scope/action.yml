@@ -1,0 +1,88 @@
+# ci-scope: which job groups of this repository's CI may a change leave out? (G-218 W17, affected-only CI)
+#
+# Add it as a step (or the first step of a seconds-long `scope` job) of any workflow, read its outputs, and put the answer in the
+# `if:` of the jobs or steps it governs:
+#
+#   scope:
+#     runs-on: coolify-ci-lite
+#     outputs:
+#       skip: ${{ steps.scope.outputs.skip }}
+#     steps:
+#       - id: scope
+#         uses: DigitalSoftDistribution/.github/actions/ci-scope@main
+#   e2e:
+#     needs: scope
+#     if: ${{ !cancelled() && !contains(needs.scope.outputs.skip, ' e2e ') }}
+#
+# The groups and their paths are the repo's own map, `.github/ci-paths.yml` (schema: the header of scope.py next to this file).
+# Without a map, or with one that cannot be read, or when anything about the change is in doubt, nothing is skipped: `skip` is
+# empty and every `!contains(skip, ' g ')` is true. The action never fails its step.
+#
+# Why the NEGATIVE list: a job that asks "am I NOT in skip" still runs when this step failed, was skipped, or its job never ran.
+# A job that asked "am I in run" would silently stop running. The required checks (`ci`, `security`) must report on every pull
+# request and merge group: end each workflow with a `ci` aggregate job that needs the others and accepts success or skipped.
+name: ci-scope
+description: Reads the repo's .github/ci-paths.yml and the change's file list and outputs the job groups that may be skipped.
+inputs:
+  map:
+    description: Path of the repo's map, relative to the repository root.
+    default: .github/ci-paths.yml
+  token:
+    description: Token for the gh api reads (the file list, the label, the map when nothing is checked out). contents - read is enough.
+    default: ${{ github.token }}
+  twin-workflow:
+    description: >
+      File name of the workflow whose merge_group run proves a commit (for example ci.yml). Set it to get `twin`: true on a push to
+      the default branch whose exact sha that workflow already passed in the merge queue (a rebase merge lands the queue's commit).
+      Needs actions - read. Empty (the default) = no lookup, twin is false.
+    default: ''
+  full-label:
+    description: A pull request with this label runs every group.
+    default: ci:full
+outputs:
+  skip:
+    description: "Space-padded names of the groups that may be left out, for example ' e2e docs '. Empty = leave nothing out."
+    value: ${{ steps.scope.outputs.skip }}
+  run:
+    description: Space-padded names of the groups that run. Empty with `all` true = the map is absent or unreadable.
+    value: ${{ steps.scope.outputs.run }}
+  all:
+    description: "'true' when no group may be left out."
+    value: ${{ steps.scope.outputs.all }}
+  groups:
+    description: 'JSON object {"group": true|false}; a group the map does not declare is absent (fromJSON(...).g is then null).'
+    value: ${{ steps.scope.outputs.groups }}
+  reason:
+    description: One line saying what decided.
+    value: ${{ steps.scope.outputs.reason }}
+  files:
+    description: Number of changed files that were read (empty when none was read).
+    value: ${{ steps.scope.outputs.files }}
+  twin:
+    description: "'true' when twin-workflow passed this exact commit in the merge queue (push to the default branch only)."
+    value: ${{ steps.scope.outputs.twin }}
+runs:
+  using: composite
+  steps:
+    - id: scope
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        CI_SCOPE_MAP: ${{ inputs.map }}
+        CI_SCOPE_TWIN_WORKFLOW: ${{ inputs.twin-workflow }}
+        CI_SCOPE_FULL_LABEL: ${{ inputs.full-label }}
+        ACTION_DIR: ${{ github.action_path }}
+      run: |
+        # scope.py never exits non-zero by itself; this guard covers a runner without python3 or a script that cannot start.
+        if ! python3 -I "$ACTION_DIR/scope.py"; then
+          echo "::warning title=ci-scope::scope.py could not run: every group runs"
+          {
+            echo "skip="
+            echo "run="
+            echo "all=true"
+            echo "groups={}"
+            echo "reason=scope.py could not run: every group runs"
+            echo "files="
+            echo "twin=false"
+          } >> "$GITHUB_OUTPUT"
+        fi
