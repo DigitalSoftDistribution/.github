@@ -47,6 +47,15 @@ on:
           is the beast main lane (gha-runner-main@21..28, beast-infra ci/install-lanes.sh): a pull-request job asking
           for `coolify-ci` reaches only the lane runners lent to the shared pool (/etc/beast-ci/lanes-shared).
           Schedule / workflow_dispatch / pull_request runs stay on `runner`.
+      scan_main_runner:
+        type: string
+        default: ""
+        description: >
+          runs-on label for npm-audit and trivy ONLY, on a PUSH to the repository's default branch, used whenever it is
+          not "". Default "" = both take `main_runner` / `runner` exactly as before this input existed. The two hold no
+          stored value and a token that only reads the checkout, so they need not sit on the main lane, whose runners
+          share one busy server with everything else that runs there (G-218, 2026-12-28). gitleaks (it can hold a
+          licence), zap-baseline and codeql keep their runner. Never a label that pull-request jobs share.
       light_runner:
         type: string
         default: ""
@@ -742,8 +751,11 @@ jobs:
     # Skipped (a passing check) when the scope step said 'false' (see the pr_scope input), and on every pull request when
     # the caller passes heavy_on_pull_request: false.
     if: ${{ !cancelled() && needs.gitleaks.outputs.npm_audit != 'false' && (inputs.heavy_on_pull_request || (github.event_name != 'pull_request' && github.event_name != 'pull_request_target')) }}
-    runs-on: ${{ (inputs.main_runner != '' && inputs.runner == 'coolify-ci' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && inputs.main_runner || inputs.runner }}
+    runs-on: ${{ (inputs.scan_main_runner != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && inputs.scan_main_runner || (inputs.main_runner != '' && inputs.runner == 'coolify-ci' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && inputs.main_runner || inputs.runner }}
     timeout-minutes: 5
+    # Least privilege: the audit reads the checkout only. Without this line it took the caller's whole token.
+    permissions:
+      contents: read
     env:
       PATH: /usr/bin:/bin:/usr/sbin:/sbin
       PYTHONNOUSERSITE: '1'
@@ -997,7 +1009,7 @@ jobs:
     # Skipped (a passing check) when the scope step said 'false', which it never does with trivy_blocking: true outside
     # a draft, and on every pull request when the caller passes heavy_on_pull_request: false.
     if: ${{ !cancelled() && needs.gitleaks.outputs.trivy != 'false' && (inputs.heavy_on_pull_request || (github.event_name != 'pull_request' && github.event_name != 'pull_request_target')) }}
-    runs-on: ${{ (inputs.main_runner != '' && inputs.runner == 'coolify-ci' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && inputs.main_runner || inputs.runner }}
+    runs-on: ${{ (inputs.scan_main_runner != '' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && inputs.scan_main_runner || (inputs.main_runner != '' && inputs.runner == 'coolify-ci' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && inputs.main_runner || inputs.runner }}
     # 12 min = the install's 92 s worst case (its budget is in the scan step) + the scan's own `--timeout 8m` + checkout, SARIF
     # conversion, summary and report upload, with slack. 10 min left 28 s for all of it after a slow install.
     timeout-minutes: 12
