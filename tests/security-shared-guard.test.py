@@ -116,8 +116,12 @@ m4 = mutate(lambda d: d["jobs"]["trivy"]["steps"].pop(2))
 check("trivy without the guard step: flagged", "third step is not the runner cache guard" in shape(m4, "trivy"), True)
 
 print("scope: what this change does not touch")
-for job in ("zap-baseline", "codeql"):
-    check(f"{job}: identical to the old file", new["jobs"][job] == old["jobs"][job], True)
+check("zap-baseline: identical to the old file", new["jobs"]["zap-baseline"] == old["jobs"]["zap-baseline"], True)
+# codeql: the old job plus the memory and thread cap (T-13824) and the longer limit of the timed run (T-21086), nothing else
+cq = copy.deepcopy(old["jobs"]["codeql"])
+cq["timeout-minutes"] = "${{ github.event_name == 'schedule' && 30 || 15 }}"
+cq["steps"][-1]["with"].update({"ram": 4096, "threads": 2})
+check("codeql: the old file plus the scan's cap and the timed run's limit only", new["jobs"]["codeql"], cq)
 check("gitleaks: needs/outputs/permissions/timeout unchanged",
       [new["jobs"]["gitleaks"].get(k) == old["jobs"]["gitleaks"].get(k) for k in ("outputs", "permissions", "timeout-minutes")],
       [True, True, True])
@@ -131,9 +135,14 @@ light = new.get(True, new.get("on"))["workflow_call"]["inputs"].get("light_runne
 check("light_runner: a string input whose default is \"\"", [light.get(k) for k in ("type", "default")], ["string", ""])
 check("light_runner: read by the gitleaks job only", [j for j in new["jobs"] if "light_runner" in str(new["jobs"][j])], ["gitleaks"])
 HEAVY_PR_CLAUSE = "(inputs.heavy_on_pull_request || (github.event_name != 'pull_request' && github.event_name != 'pull_request_target'))"
+# scan_main_runner (#46) goes in front of the runs-on of these two, on a push to the default branch only; the old choice stays whole.
+SCAN_MAIN = ("(inputs.scan_main_runner != '' && github.event_name == 'push' && github.ref == "
+             "format('refs/heads/{0}', github.event.repository.default_branch)) && inputs.scan_main_runner || ")
 for job in ("npm-audit", "trivy"):
-    check(f"{job}: needs/runs-on/timeout unchanged",
-          [new["jobs"][job].get(k) == old["jobs"][job].get(k) for k in ("needs", "runs-on", "timeout-minutes")], [True] * 3)
+    check(f"{job}: needs/timeout unchanged",
+          [new["jobs"][job].get(k) == old["jobs"][job].get(k) for k in ("needs", "timeout-minutes")], [True] * 2)
+    check(f"{job}: runs-on = scan_main_runner on a push to main when set, else the old choice unchanged",
+          new["jobs"][job].get("runs-on"), "${{ " + SCAN_MAIN + old["jobs"][job]["runs-on"].removeprefix("${{ "))
     # heavy_on_pull_request (G-218 CI flow, 2026-11-19) adds one clause to the job-level if; the old condition stays first.
     old_if = old["jobs"][job]["if"].removeprefix("${{ ").removesuffix(" }}")
     check(f"{job}: if = the old condition plus only the heavy_on_pull_request clause",
